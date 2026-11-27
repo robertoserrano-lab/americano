@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Americano de pádel</title>
+<style>
+:root{--pista:#0f4c81;--pista2:#0a365d;--bola:#d7f23a;--fondo:#eef3f7;--panel:#fff;--tinta:#14222e;--gris:#5d6f7e;--borde:#d3dee7}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--tinta);font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{background:var(--pista);color:#fff;padding:18px 16px;border-bottom:5px solid var(--bola)}
+header div,main{max-width:760px;margin:0 auto}
+h1{margin:0;font-size:1.4rem;overflow-wrap:anywhere}
+header p{margin:2px 0 0;opacity:.85;font-size:.9rem}
+main{padding:16px}
+h2{font-size:1.05rem;margin:0 0 10px}
+.panel{background:var(--panel);border:1px solid var(--borde);border-radius:12px;padding:16px;margin-bottom:14px}
+label{display:block;font-weight:600;margin:12px 0 4px}
+label:first-of-type{margin-top:0}
+input,textarea,select{width:100%;font:inherit;padding:10px;border:1px solid var(--borde);border-radius:8px;background:#fff;color:inherit}
+textarea{min-height:220px;resize:vertical}
+.fila{display:flex;gap:10px}.fila>div{flex:1;min-width:0}
+button,.btn{font:inherit;font-weight:600;cursor:pointer;border:1px solid var(--pista);background:#fff;color:var(--pista);border-radius:8px;padding:10px 14px;text-decoration:none;display:inline-block}
+button.principal{background:var(--pista);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,a:focus-visible{outline:3px solid #f29f05;outline-offset:2px}
+.ancho{width:100%;margin-top:16px}
+.botones{display:flex;flex-wrap:wrap;gap:8px}
+.nota{color:var(--gris);font-size:.88rem;margin:6px 0 0}
+.aviso{background:#fff6d6;border:1px solid #e8cf6a;border-radius:10px;padding:10px 12px;margin-bottom:14px;font-size:.92rem}
+.error{color:#b3261e;font-weight:600;min-height:1.4em;margin:8px 0 0}
+.pestanas{display:flex;gap:8px;margin-bottom:14px}.pestanas button{flex:1 1 auto;min-width:0;padding:10px 4px;font-size:.95rem}
+.jornadas{display:flex;gap:6px;overflow-x:auto;padding:3px 3px 10px}
+.jornadas button{min-width:46px;padding:8px;flex:none}
+.jornadas .completa{background:var(--bola);border-color:#9fb51e;color:var(--tinta)}
+.jornadas [aria-pressed=true],.pestanas [aria-pressed=true]{background:var(--pista);border-color:var(--pista);color:#fff}
+.partido h3{margin:0 0 8px;font-size:.8rem;color:var(--gris);display:flex;justify-content:space-between}
+.marcador{display:grid;grid-template-columns:1fr auto 1fr;gap:8px}
+.marcador button{min-width:0;overflow-wrap:anywhere;border-color:var(--borde);color:var(--tinta);padding:10px 8px}
+.marcador .pareja span{display:block}
+.marcador .empate{font-size:.85rem}
+.marcador [aria-pressed=true]{background:var(--bola);border-color:#7f9210;opacity:1}
+.marcador [aria-pressed=true].pareja::after{content:"✓ Ganadores";display:block;font-size:.75rem;margin-top:4px}
+.marcador [aria-pressed=true].empate::before{content:"✓ "}
+.marcador button:disabled[aria-pressed=false]{opacity:.55}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:8px 4px;text-align:center;border-bottom:1px solid var(--borde)}
+th{font-size:.75rem;color:var(--gris)}
+td.nombre,th.nombre{text-align:left;width:100%;overflow-wrap:anywhere}
+td.pts{font-weight:800}
+tr.lider td{background:#f4fbc9}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--pista2);color:#fff;padding:10px 16px;border-radius:8px;width:max-content;max-width:calc(100% - 32px);display:none;z-index:2}
+</style>
+</head>
+<body>
+<header><div><h1 id="titulo">Americano de pádel</h1><p id="subtitulo">Parejas que rotan, clasificación individual</p></div></header>
+<main id="app"><p>Cargando…</p></main>
+<div id="toast" role="status"></div>
+<noscript><p style="padding:16px">Necesitas activar JavaScript.</p></noscript>
+<script>
+'use strict';
+const API = '/api';
+const PTS_VICTORIA = 3, PTS_EMPATE = 2, PTS_DERROTA = 0;
+const $ = s => document.querySelector(s);
+const app = $('#app');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ---------- Almacenamiento del navegador ---------- */
+function leer(k){ try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
+function escribir(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } }
+
+/* ---------- Generador de jornadas ---------- */
+function barajar(a){ for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+function intentoCalendario(n, pistas, numJornadas, limite){
+  const nPartidos = Math.min(pistas, Math.floor(n / 4));
+  const juntos = Array.from({length:n}, () => Array(n).fill(0));
+  const rivales = Array.from({length:n}, () => Array(n).fill(0));
+  const descansos = Array(n).fill(0), ultimo = Array(n).fill(-1);
+  // Repetir compañero pesa mucho más que repetir rival.
+  const coste = (g, k) => {
+    const [a,b,c,d] = [g[k], g[k+1], g[k+2], g[k+3]];
+    let t = 40 * (juntos[a][b] ** 2 + juntos[c][d] ** 2);
+    for (const [x,y] of [[a,c],[a,d],[b,c],[b,d]]) t += (rivales[x][y] + 1) ** 2 - 1;
+    return t;
+  };
+  const jornadas = []; let total = 0;
+  for (let r = 0; r < numJornadas; r++) {
+    // Descansan los que menos han descansado y hace más que no lo hacen.
+    const orden = barajar([...Array(n).keys()]).sort((a,b) => descansos[a] - descansos[b] || ultimo[a] - ultimo[b]);
+    const descansan = orden.slice(0, n - nPartidos * 4);
+    descansan.forEach(i => { descansos[i]++; ultimo[i] = r; });
+    const juegan = orden.slice(descansan.length);
+    let mejor = null, mejorCoste = Infinity;
+    for (let intento = 0; intento < limite && mejorCoste > 0; intento++) {
+      const g = barajar(juegan.slice());
+      const c = []; for (let k = 0; k < g.length; k += 4) c.push(coste(g, k));
+      let mejora = true;
+      while (mejora) {                       // intercambia jugadores mientras mejore
+        mejora = false;
+        for (let x = 0; x < g.length; x++) for (let y = x + 1; y < g.length; y++) {
+          const p = x >> 2, q = y >> 2;
+          [g[x], g[y]] = [g[y], g[x]];
+          const cp = coste(g, p * 4), cq = p === q ? 0 : coste(g, q * 4);
+          if (cp + cq < c[p] + (p === q ? 0 : c[q])) { c[p] = cp; if (p !== q) c[q] = cq; mejora = true; }
+          else [g[x], g[y]] = [g[y], g[x]];
+        }
+      }
+      const s = c.reduce((a,b) => a + b, 0);
+      if (s < mejorCoste) { mejorCoste = s; mejor = g.slice(); }
+    }
+    total += mejorCoste;
+    const partidos = [];
+    for (let k = 0; k < mejor.length; k += 4) {
+      const [a,b,c,d] = mejor.slice(k, k + 4);
+      juntos[a][b]++; juntos[b][a]++; juntos[c][d]++; juntos[d][c]++;
+      for (const [x,y] of [[a,c],[a,d],[b,c],[b,d]]) { rivales[x][y]++; rivales[y][x]++; }
+      partidos.push({j:[a,b,c,d], r:null});
+    }
+    jornadas.push({partidos: barajar(partidos), descansan: descansan.sort((a,b) => a - b)});
+  }
+  let repetidas = 0;
+  for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) repetidas += Math.max(0, juntos[a][b] - 1);
+  return {jornadas, total, repetidas};
+}
+
+function generarCalendario(n, pistas, numJornadas){
+  const fin = Date.now() + 1500;
+  let mejor = null;
+  do {
+    const c = intentoCalendario(n, pistas, numJornadas, 30);
+    if (!mejor || c.repetidas < mejor.repetidas || (c.repetidas === mejor.repetidas && c.total < mejor.total)) mejor = c;
+  } while (mejor.total > 0 && Date.now() < fin);
+  return mejor.jornadas;
+}
+
+/* ---------- Clasificación ---------- */
+function clasificacion(t){
+  const f = t.jugadores.map(nombre => ({nombre, pj:0, g:0, e:0, p:0, pts:0}));
+  t.jornadas.forEach(j => j.partidos.forEach(m => {
+    if (!m.r) return;
+    m.j.forEach((i, k) => {
+      const x = f[i], equipo = k < 2 ? 'A' : 'B';
+      x.pj++;
+      if (m.r === 'E') { x.e++; x.pts += PTS_EMPATE; }
+      else if (m.r === equipo) { x.g++; x.pts += PTS_VICTORIA; }
+      else { x.p++; x.pts += PTS_DERROTA; }
+    });
+  }));
+  // Desempate: más victorias y, después, menos partidos jugados.
+  const cmp = (a,b) => b.pts - a.pts || b.g - a.g || a.pj - b.pj;
+  f.sort((a,b) => cmp(a,b) || a.nombre.localeCompare(b.nombre, 'es'));
+  f.forEach((x,i) => x.pos = i && cmp(f[i-1], x) === 0 ? f[i-1].pos : i + 1);
+  return f;
+}
+
+/* ---------- Comunicación ---------- */
+const params = new URLSearchParams(location.search);
+let torneo = null, clave = null, vista = 'jornadas', jornada = null, guardando = false, editando = false;
+const local = params.has('local');
+
+async function pedir(url, cuerpo){
+  let res, datos;
+  const control = new AbortController();
+  const reloj = setTimeout(() => control.abort(), 12000);
+  try {
+    res = await fetch(url, cuerpo ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(cuerpo), signal:control.signal} : {cache:'no-store', signal:control.signal});
+    datos = await res.json();
+  } catch {
+    const e = new Error(res ? 'El servidor no responde correctamente (¿está publicada la función?)' : 'Sin conexión con el servidor');
+    e.estado = res ? res.status : 0; throw e;
+  } finally { clearTimeout(reloj); }
+  if (!res.ok || datos.error) { const e = new Error(datos.error || 'Error ' + res.status); e.estado = res.status; throw e; }
+  return datos;
+}
+
+let relojToast;
+function toast(msg){ const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(relojToast); relojToast = setTimeout(() => t.style.display = 'none', 3500); }
+
+/* ---------- Pantalla de creación ---------- */
+function pantallaInicio(){
+  const mios = leer('americano:mios') || [];
+  const opciones = (a, b, sel) => Array.from({length:b-a+1}, (_,i) => `<option ${a+i === sel ? 'selected' : ''}>${a+i}</option>`).join('');
+  app.innerHTML = `
+  <form class="panel" id="form">
+    <h2>Nuevo torneo</h2>
+    <label for="nombre">Nombre del torneo</label>
+    <input id="nombre" maxlength="60" placeholder="Americano del sábado">
+    <label for="jugadores">Jugadores (uno por línea, de 4 a 36)</label>
+    <textarea id="jugadores" placeholder="Ana&#10;Luis&#10;Marta&#10;Pablo" spellcheck="false"></textarea>
+    <div class="fila">
+      <div><label for="pistas">Pistas</label><select id="pistas">${opciones(1, 9, 2)}</select></div>
+      <div><label for="num">Jornadas</label><select id="num">${opciones(1, 35, 7)}</select></div>
+    </div>
+    <p class="nota" id="resumen" aria-live="polite"></p>
+    <button class="principal ancho" id="crear">Generar jornadas</button>
+    <p class="error" id="error" role="alert"></p>
+  </form>
+  ${mios.length ? `<div class="panel"><h2>Torneos abiertos en este dispositivo</h2><div class="botones">${mios.map(m => `<a class="btn" href="${esc(m.url)}">${esc(m.nombre)}</a>`).join('')}</div></div>` : ''}`;
+  const nombres = () => $('#jugadores').value.split('\n').map(s => s.trim()).filter(Boolean);
+  const resumen = () => {
+    const n = nombres().length, pistas = +$('#pistas').value, num = +$('#num').value;
+    let txt = `${n} jugador${n === 1 ? '' : 'es'}.`;
+    if (n >= 4 && n <= 36) {
+      const m = Math.min(pistas, Math.floor(n / 4)), d = n - m * 4;
+      txt += ` Se usarán ${m} pista${m > 1 ? 's' : ''}`;
+      txt += d ? ` y descansarán ${d} por jornada.` : ' y juegan todos en cada jornada.';
+      if (d && (num * d) % n) txt += ' No todos jugarán el mismo número de partidos.';
+      if (num > n - 1) txt += ' Con tantas jornadas se repetirán compañeros.';
+    }
+    $('#resumen').textContent = txt;
+  };
+  $('#form').addEventListener('input', resumen); resumen();
+  $('#form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const jugadores = nombres(), err = $('#error');
+    err.textContent = '';
+    if (jugadores.length < 4 || jugadores.length > 36) return err.textContent = 'Introduce entre 4 y 36 jugadores.';
+    if (jugadores.some(n => [...n].length > 30)) return err.textContent = 'Cada nombre puede tener como máximo 30 caracteres.';
+    const rep = jugadores.find((n,i) => jugadores.indexOf(n) !== i);
+    if (rep) return err.textContent = `El nombre «${rep}» está repetido. Añade una inicial para distinguirlos.`;
+    const boton = $('#crear'); boton.disabled = true; boton.textContent = 'Generando…';
+    await new Promise(r => setTimeout(r, 50));
+    const nombre = $('#nombre').value.trim() || 'Americano';
+    const jornadas = generarCalendario(jugadores.length, +$('#pistas').value, +$('#num').value);
+    try {
+      const d = await pedir(API, {accion:'crear', nombre, jugadores, jornadas});
+      escribir('americano:clave:' + d.torneo.id, d.clave);
+      location.href = `?t=${d.torneo.id}#admin=${d.clave}`;
+    } catch (e) {
+      boton.disabled = false; boton.textContent = 'Generar jornadas';
+      err.innerHTML = `${esc(e.message)}.<br><button type="button" id="probar">Usar solo en este dispositivo (sin compartir)</button>`;
+      $('#probar').onclick = () => {
+        const t = {id:'local', version:1, nombre, jugadores, jornadas, cerrado:false};
+        if (!escribir('americano:local', t)) return toast('Este navegador no permite guardar datos');
+        location.href = '?local=1';
+      };
+    }
+  });
+}
+
+/* ---------- Pantalla del torneo ---------- */
+const esAdmin = () => local || !!clave;
+const completa = j => j.partidos.every(m => m.r);
+function enlaceJugadores(){ return location.origin + location.pathname + '?t=' + torneo.id; }
+
+function recordar(){
+  const url = local ? '?local=1' : '?t=' + torneo.id + (clave ? '#admin=' + clave : '');
+  const mios = (leer('americano:mios') || []).filter(m => m.url.split('#')[0] !== url.split('#')[0]);
+  mios.unshift({nombre: torneo.nombre, url});
+  escribir('americano:mios', mios.slice(0, 8));
+}
+
+function pintar(){
+  const t = torneo;
+  if (jornada === null) { const i = t.jornadas.findIndex(j => !completa(j)); jornada = i < 0 ? t.jornadas.length - 1 : i; }
+  const hechos = t.jornadas.flatMap(j => j.partidos).filter(m => m.r).length;
+  const total = t.jornadas.reduce((s,j) => s + j.partidos.length, 0);
+  $('#titulo').textContent = t.nombre; document.title = t.nombre;
+  $('#subtitulo').textContent = `${t.jugadores.length} jugadores · ${hechos} de ${total} resultados${t.cerrado ? ' · Torneo cerrado' : ''}`;
+  const scroll = $('.jornadas') ? $('.jornadas').scrollLeft : null;
+  const foco = document.activeElement && document.activeElement.dataset.id;
+  let html = local ? '<div class="aviso">Modo sin compartir: los resultados solo se guardan en este dispositivo.</div>' : '';
+  html += `<nav class="pestanas">${[['jornadas','Jornadas'],['tabla','Clasificación'],['mas', esAdmin() ? 'Organizar' : 'Compartir']].map(([v,n]) =>
+    `<button data-id="v${v}" data-vista="${v}" aria-pressed="${vista === v}">${n}</button>`).join('')}</nav>`;
+
+  if (vista === 'jornadas') {
+    const j = t.jornadas[jornada];
+    html += `<div class="jornadas" aria-label="Elegir jornada">${t.jornadas.map((x,i) =>
+      `<button data-id="j${i}" data-jornada="${i}" class="${completa(x) ? 'completa' : ''}" aria-pressed="${i === jornada}" aria-label="Jornada ${i+1}">${i+1}</button>`).join('')}</div>
+      <h2>Jornada ${jornada+1} de ${t.jornadas.length}</h2>`;
+    if (j.descansan.length) html += `<div class="aviso"><strong>Descansan:</strong> ${j.descansan.map(i => esc(t.jugadores[i])).join(', ')}</div>`;
+    j.partidos.forEach((m,k) => {
+      const boton = (r, clase, contenido) => `<button class="${clase}" data-id="p${k}${r}" data-partido="${k}" data-r="${r}" aria-pressed="${m.r === r}" ${t.cerrado || guardando ? 'disabled' : ''}>${contenido}</button>`;
+      const pareja = (a,b) => `<span>${esc(t.jugadores[a])}</span><span>${esc(t.jugadores[b])}</span>`;
+      html += `<section class="panel partido"><h3><span>PISTA ${k+1}</span><span>${m.r ? 'Guardado' : 'Pendiente'}</span></h3><div class="marcador">
+        ${boton('A','pareja',pareja(m.j[0],m.j[1]))}${boton('E','empate','Empate')}${boton('B','pareja',pareja(m.j[2],m.j[3]))}</div></section>`;
+    });
+    if (!t.cerrado) html += '<p class="nota">Pulsa la pareja ganadora o «Empate». Para borrar un resultado, vuelve a pulsarlo.</p>';
+  } else if (vista === 'tabla') {
+    html += `<div class="panel"><table><thead><tr><th>#</th><th class="nombre">Jugador</th><th title="Partidos jugados">PJ</th><th title="Ganados">G</th><th title="Empatados">E</th><th title="Perdidos">P</th><th title="Puntos">Pts</th></tr></thead><tbody>
+      ${clasificacion(t).map(x => `<tr class="${x.pos === 1 && x.pts ? 'lider' : ''}"><td>${x.pos}</td><td class="nombre">${esc(x.nombre)}</td><td>${x.pj}</td><td>${x.g}</td><td>${x.e}</td><td>${x.p}</td><td class="pts">${x.pts}</td></tr>`).join('')}
+      </tbody></table><p class="nota">Victoria ${PTS_VICTORIA} puntos, empate ${PTS_EMPATE}, derrota ${PTS_DERROTA}. A igualdad de puntos: más victorias y, después, menos partidos jugados.</p></div>`;
+  } else {
+    if (!local) html += `<div class="panel"><h2>Enlace para los jugadores</h2><input id="enlace" readonly value="${esc(enlaceJugadores())}" aria-label="Enlace para los jugadores">
+      <div class="botones" style="margin-top:10px"><button class="principal" id="copiar">Copiar enlace</button>
+      <a class="btn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(t.nombre + ': ' + enlaceJugadores())}">Enviar por WhatsApp</a></div>
+      <p class="nota">Cualquiera con este enlace puede ver el torneo y anotar resultados.</p></div>`;
+    if (esAdmin()) {
+      html += `<div class="panel"><h2>Organizador</h2><div class="botones">
+        ${local ? '' : '<button id="copiarAdmin">Copiar mi enlace de organizador</button>'}
+        <button id="cerrar">${t.cerrado ? 'Reabrir torneo' : 'Cerrar torneo'}</button><a class="btn" href="${location.pathname}">Nuevo torneo</a></div>
+        <p class="nota">${local ? '' : 'Guarda tu enlace de organizador y no lo compartas. '}Al cerrar el torneo nadie puede modificar resultados.</p></div>
+        <form class="panel" id="formNombres"><h2>Corregir nombres o sustituir jugadores</h2>
+        <textarea id="nuevos" aria-label="Nombres, uno por línea">${esc(t.jugadores.join('\n'))}</textarea>
+        <p class="nota">Mantén el orden y el número de líneas: cada línea es el mismo puesto en el calendario.</p>
+        <button class="ancho">Guardar nombres</button></form>`;
+    }
+  }
+  app.innerHTML = html;
+  const barra = $('.jornadas');
+  if (barra) {
+    if (scroll !== null) barra.scrollLeft = scroll;
+    else { const a = barra.querySelector('[aria-pressed=true]'); barra.scrollLeft = a.offsetLeft - barra.offsetLeft - barra.clientWidth / 2; }
+  }
+  if (foco) { const el = app.querySelector(`[data-id="${foco}"]`); if (el) el.focus({preventScroll:true}); }
+}
+
+async function accion(cuerpo){
+  if (local) {
+    if (cuerpo.accion === 'resultado') torneo.jornadas[cuerpo.jornada].partidos[cuerpo.partido].r = cuerpo.r;
+    if (cuerpo.accion === 'nombres') torneo.jugadores = cuerpo.jugadores;
+    if (cuerpo.accion === 'cerrar') torneo.cerrado = cuerpo.cerrado;
+    if (!escribir('americano:local', torneo)) throw new Error('No se pudo guardar');
+    return;
+  }
+  const d = await pedir(API, {...cuerpo, t: torneo.id, clave});
+  if (d.torneo.version >= torneo.version) torneo = d.torneo;
+}
+
+async function enviar(cuerpo, ok){
+  if (guardando) return;
+  guardando = true; pintar();
+  let bien = false;
+  try { await accion(cuerpo); bien = true; toast(ok); }
+  catch (e) { toast('No guardado: ' + e.message); await refrescar(true); }
+  guardando = false;
+  if (bien) editando = false;
+  pintar();
+}
+
+async function copiar(texto){
+  try { await navigator.clipboard.writeText(texto); toast('Enlace copiado'); }
+  catch { prompt('Copia el enlace:', texto); }
+}
+
+app.addEventListener('click', ev => {
+  if (!torneo) return;
+  const b = ev.target.closest('button'); if (!b) return;
+  if (b.dataset.vista) { vista = b.dataset.vista; editando = false; pintar(); }
+  else if (b.dataset.jornada) { jornada = +b.dataset.jornada; pintar(); }
+  else if (b.dataset.partido) {
+    const k = +b.dataset.partido, antes = torneo.jornadas[jornada].partidos[k].r;
+    const r = antes === b.dataset.r ? null : b.dataset.r;
+    if (antes && !confirm(r ? 'Este partido ya tiene resultado. ¿Cambiarlo?' : '¿Borrar el resultado de este partido?')) return;
+    enviar({accion:'resultado', jornada, partido:k, r, antes}, r ? 'Resultado guardado' : 'Resultado borrado');
+  }
+  else if (b.id === 'copiar') copiar(enlaceJugadores());
+  else if (b.id === 'copiarAdmin') copiar(enlaceJugadores() + '#admin=' + clave);
+  else if (b.id === 'cerrar') enviar({accion:'cerrar', cerrado: !torneo.cerrado}, torneo.cerrado ? 'Torneo reabierto' : 'Torneo cerrado');
+});
+app.addEventListener('input', ev => { if (ev.target.id === 'nuevos') editando = true; });
+app.addEventListener('submit', ev => {
+  if (ev.target.id !== 'formNombres') return;
+  ev.preventDefault();
+  const n = $('#nuevos').value.split('\n').map(s => s.trim()).filter(Boolean);
+  if (n.length !== torneo.jugadores.length) return toast(`Deben ser ${torneo.jugadores.length} nombres`);
+  if (new Set(n).size !== n.length) return toast('Hay nombres repetidos');
+  if (n.some(x => [...x].length > 30)) return toast('Máximo 30 caracteres por nombre');
+  const texto = $('#nuevos').value;
+  enviar({accion:'nombres', jugadores:n}, 'Nombres guardados').then(() => { if (editando) $('#nuevos').value = texto; });
+});
+
+async function refrescar(forzar){
+  if (local || !torneo || (!forzar && (guardando || document.hidden))) return;
+  try {
+    const d = await pedir(`${API}?t=${torneo.id}&v=${torneo.version}`);
+    if (d.torneo && d.torneo.version > torneo.version) { torneo = d.torneo; if (!editando && !guardando) pintar(); }
+  } catch { /* se reintenta en la siguiente vuelta */ }
+}
+
+async function cargar(){
+  const id = params.get('t');
+  if (local) {
+    torneo = leer('americano:local');
+    if (!torneo) return pantallaInicio();
+  } else if (!id) {
+    return pantallaInicio();
+  } else {
+    const m = location.hash.match(/^#admin=([a-f0-9]{24})$/);
+    clave = m ? m[1] : leer('americano:clave:' + id);
+    if (m) escribir('americano:clave:' + id, clave);
+    try { torneo = (await pedir(`${API}?t=${encodeURIComponent(id)}`)).torneo; }
+    catch (e) {
+      app.innerHTML = `<div class="panel"><p class="error">${esc(e.message)}</p><div class="botones"><button class="principal" onclick="location.reload()">Reintentar</button><a class="btn" href="${location.pathname}">Ir al inicio</a></div></div>`;
+      return;
+    }
+    setInterval(refrescar, 20000);
+    document.addEventListener('visibilitychange', () => refrescar());
+  }
+  recordar(); pintar();
+}
+window.addEventListener('hashchange', () => location.reload());
+cargar();
+</script>
+</body>
+</html>
