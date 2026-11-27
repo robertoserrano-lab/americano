@@ -20,7 +20,7 @@ label{display:block;font-weight:600;margin:12px 0 4px}
 label:first-of-type{margin-top:0}
 input,textarea,select{width:100%;font:inherit;padding:10px;border:1px solid var(--borde);border-radius:8px;background:#fff;color:inherit}
 textarea{min-height:220px;resize:vertical}
-.fila{display:flex;gap:10px}.fila>div{flex:1;min-width:0}
+.fila{display:flex;gap:10px}.fila>div{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:flex-end}.fila label{margin-top:12px!important}
 button,.btn{font:inherit;font-weight:600;cursor:pointer;border:1px solid var(--pista);background:#fff;color:var(--pista);border-radius:8px;padding:10px 14px;text-decoration:none;display:inline-block}
 button.principal{background:var(--pista);color:#fff}
 button.peligro{border-color:#b3261e;color:#b3261e}
@@ -64,7 +64,7 @@ tr.lider td{background:#f4fbc9}
 <script>
 'use strict';
 const API = '/api';
-const PTS_VICTORIA = 3, PTS_EMPATE = 2, PTS_DERROTA = 0;
+const PUNTOS = {v:3, e:2, d:0};   // valores por defecto
 const $ = s => document.querySelector(s);
 const app = $('#app');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -140,15 +140,16 @@ function generarCalendario(n, pistas, numJornadas){
 
 /* ---------- Clasificación ---------- */
 function clasificacion(t){
+  const valor = t.puntos || PUNTOS;
   const f = t.jugadores.map(nombre => ({nombre, pj:0, g:0, e:0, p:0, pts:0}));
   t.jornadas.forEach(j => j.partidos.forEach(m => {
     if (!m.r) return;
     m.j.forEach((i, k) => {
       const x = f[i], equipo = k < 2 ? 'A' : 'B';
       x.pj++;
-      if (m.r === 'E') { x.e++; x.pts += PTS_EMPATE; }
-      else if (m.r === equipo) { x.g++; x.pts += PTS_VICTORIA; }
-      else { x.p++; x.pts += PTS_DERROTA; }
+      if (m.r === 'E') { x.e++; x.pts += valor.e; }
+      else if (m.r === equipo) { x.g++; x.pts += valor.v; }
+      else { x.p++; x.pts += valor.d; }
     });
   }));
   // Desempate: más victorias y, después, menos partidos jugados.
@@ -260,6 +261,8 @@ function pantallaInicio(){
       <div><label for="num">Jornadas</label><select id="num">${opciones(1, 35, 7)}</select></div>
     </div>
     <p class="nota" id="resumen" aria-live="polite"></p>
+    <div class="fila">${[['v','Puntos victoria'],['e','Puntos empate'],['d','Puntos derrota']].map(([k,n]) =>
+      `<div><label for="pts_${k}">${n}</label><input id="pts_${k}" type="number" inputmode="numeric" min="0" max="99" step="1" value="${PUNTOS[k]}" required></div>`).join('')}</div>
     <button class="principal ancho" id="crear">Generar jornadas</button>
     <p class="error" id="error" role="alert"></p>
   </form>
@@ -290,12 +293,18 @@ function pantallaInicio(){
     if (jugadores.some(n => [...n].length > 30)) return err.textContent = 'Cada nombre puede tener como máximo 30 caracteres.';
     const rep = jugadores.find((n,i) => jugadores.indexOf(n) !== i);
     if (rep) return err.textContent = `El nombre «${rep}» está repetido. Añade una inicial para distinguirlos.`;
+    const puntos = {};
+    for (const k of ['v','e','d']) {
+      const txt = $('#pts_' + k).value, x = Number(txt);
+      if (txt === '' || !Number.isInteger(x) || x < 0 || x > 99) return err.textContent = 'Los puntos deben ser números enteros entre 0 y 99.';
+      puntos[k] = x;
+    }
     const boton = $('#crear'); boton.disabled = true; boton.textContent = 'Generando…';
     await new Promise(r => setTimeout(r, 50));
     const nombre = $('#nombre').value.trim() || 'Americano';
     const jornadas = generarCalendario(jugadores.length, +$('#pistas').value, +$('#num').value);
     try {
-      const d = await pedir(API, {accion:'crear', nombre, jugadores, jornadas, contrasena});
+      const d = await pedir(API, {accion:'crear', nombre, jugadores, jornadas, puntos, contrasena});
       escribir('americano:clave:' + d.torneo.id, d.clave);
       location.href = `?t=${d.torneo.id}#admin=${d.clave}`;
     } catch (e) {
@@ -347,7 +356,7 @@ function pintar(){
   } else if (vista === 'tabla') {
     html += `<div class="panel"><table><thead><tr><th>#</th><th class="nombre">Jugador</th><th title="Partidos jugados">PJ</th><th title="Ganados">G</th><th title="Empatados">E</th><th title="Perdidos">P</th><th title="Puntos">Pts</th></tr></thead><tbody>
       ${clasificacion(t).map(x => `<tr class="${x.pos === 1 && x.pts ? 'lider' : ''}"><td>${x.pos}</td><td class="nombre">${esc(x.nombre)}</td><td>${x.pj}</td><td>${x.g}</td><td>${x.e}</td><td>${x.p}</td><td class="pts">${x.pts}</td></tr>`).join('')}
-      </tbody></table><p class="nota">Victoria ${PTS_VICTORIA} puntos, empate ${PTS_EMPATE}, derrota ${PTS_DERROTA}. A igualdad de puntos: más victorias y, después, menos partidos jugados.</p></div>`;
+      </tbody></table><p class="nota">Victoria: ${(t.puntos || PUNTOS).v}. Empate: ${(t.puntos || PUNTOS).e}. Derrota: ${(t.puntos || PUNTOS).d}. A igualdad de puntos: más victorias y, después, menos partidos jugados.</p></div>`;
   } else {
     if (!local) html += `<div class="panel"><h2>Enlace para los jugadores</h2><input id="enlace" readonly value="${esc(enlaceJugadores())}" aria-label="Enlace para los jugadores">
       <div class="botones" style="margin-top:10px"><button class="principal" id="copiar">Copiar enlace</button>

@@ -39,6 +39,13 @@ function validarJornadas(jornadas, n) {
   });
 }
 
+function validarPuntos(p) {
+  if (p === undefined) return { v: 3, e: 2, d: 0 };
+  if (!p || ![p.v, p.e, p.d].every(x => Number.isInteger(x) && x >= 0 && x <= 99))
+    throw new Fallo('Los puntos deben ser números enteros entre 0 y 99');
+  return { v: p.v, e: p.e, d: p.d };
+}
+
 function exigirAdmin(t, entrada) {
   const dada = Buffer.from(huella(typeof entrada.clave === 'string' ? entrada.clave : ''));
   if (!timingSafeEqual(dada, Buffer.from(t.clave))) throw new Fallo('Solo el organizador puede hacer esto', 403);
@@ -122,9 +129,10 @@ export default async req => {
       const jornadas = validarJornadas(e.jornadas, jugadores.length);
       const nombre = typeof e.nombre === 'string' ? e.nombre.trim() : '';
       if (largo(nombre) > 60) throw new Fallo('Nombre del torneo demasiado largo');
+      const puntos = validarPuntos(e.puntos);
       const id = randomBytes(6).toString('hex');
       const clave = randomBytes(12).toString('hex');
-      const t = { id, clave: huella(clave), version: 1, nombre: nombre || 'Americano', jugadores, jornadas, cerrado: false, creado: Date.now() };
+      const t = { id, clave: huella(clave), version: 1, nombre: nombre || 'Americano', jugadores, jornadas, puntos, cerrado: false, creado: Date.now() };
       const { modified } = await almacen.setJSON(id, t, { onlyIfNew: true });
       if (!modified) throw new Fallo('No se pudo crear el torneo. Inténtalo otra vez.', 503);
       return responder({ torneo: publico(t), clave });
