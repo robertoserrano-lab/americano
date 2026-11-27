@@ -44,6 +44,17 @@ function exigirAdmin(t, entrada) {
   if (!timingSafeEqual(dada, Buffer.from(t.clave))) throw new Fallo('Solo el organizador puede hacer esto', 403);
 }
 
+// La contraseña para crear torneos se configura en Netlify (variable CLAVE_CREAR).
+async function exigirContrasena(dada) {
+  const buena = process.env.CLAVE_CREAR;
+  if (!buena) throw new Fallo('Falta configurar la variable CLAVE_CREAR en Netlify y volver a publicar', 503);
+  const iguales = typeof dada === 'string' && timingSafeEqual(Buffer.from(huella(dada)), Buffer.from(huella(buena)));
+  if (!iguales) {
+    await new Promise(r => setTimeout(r, 800)); // frena los intentos repetidos
+    throw new Fallo('Contraseña incorrecta', 401);
+  }
+}
+
 const cambios = {
   resultado(t, e) {
     if (t.cerrado) throw new Fallo('El torneo está cerrado', 409);
@@ -101,17 +112,43 @@ export default async req => {
     try { e = JSON.parse(cuerpo); } catch { throw new Fallo('Petición no válida'); }
     if (!e || typeof e.accion !== 'string') throw new Fallo('Petición no válida');
 
+    if (e.accion === 'acceso') {
+      await exigirContrasena(e.contrasena);
+      return responder({ ok: true });
+    }
     if (e.accion === 'crear') {
+      await exigirContrasena(e.contrasena);
       const jugadores = limpiarNombres(e.jugadores);
       const jornadas = validarJornadas(e.jornadas, jugadores.length);
       const nombre = typeof e.nombre === 'string' ? e.nombre.trim() : '';
       if (largo(nombre) > 60) throw new Fallo('Nombre del torneo demasiado largo');
       const id = randomBytes(6).toString('hex');
       const clave = randomBytes(12).toString('hex');
-      const t = { id, clave: huella(clave), version: 1, nombre: nombre || 'Americano', jugadores, jornadas, cerrado: false };
+      const t = { id, clave: huella(clave), version: 1, nombre: nombre || 'Americano', jugadores, jornadas, cerrado: false, creado: Date.now() };
       const { modified } = await almacen.setJSON(id, t, { onlyIfNew: true });
       if (!modified) throw new Fallo('No se pudo crear el torneo. Inténtalo otra vez.', 503);
       return responder({ torneo: publico(t), clave });
+    }
+    if (e.accion === 'lista') {
+      await exigirContrasena(e.contrasena);
+      const { blobs } = await almacen.list();
+      const torneos = [];
+      for (let i = 0; i < blobs.length; i += 20) {
+        const grupo = await Promise.all(blobs.slice(i, i + 20).map(b => almacen.get(b.key, { type: 'json' })));
+        for (const t of grupo) if (t) torneos.push({ id: t.id, nombre: t.nombre, jugadores: t.jugadores.length, creado: t.creado || 0, cerrado: t.cerrado });
+      }
+      return responder({ torneos: torneos.sort((a, b) => b.creado - a.creado) });
+    }
+    if (e.accion === 'eliminar') {
+      // Puede borrar el organizador del torneo o quien tenga la contraseña general.
+      const id = comprobarId(e.t);
+      const porContrasena = typeof e.contrasena === 'string';
+      if (porContrasena) await exigirContrasena(e.contrasena);
+      const t = await almacen.get(id, { type: 'json' });
+      if (!t) throw new Fallo('Torneo no encontrado', 404);
+      if (!porContrasena) exigirAdmin(t, e);
+      await almacen.delete(id);
+      return responder({ ok: true });
     }
     if (!Object.hasOwn(cambios, e.accion)) throw new Fallo('Acción desconocida');
     return await modificar(almacen, comprobarId(e.t), cambios[e.accion], e);
