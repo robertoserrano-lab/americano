@@ -23,6 +23,9 @@ textarea{min-height:220px;resize:vertical}
 .fila{display:flex;gap:10px}.fila>div{flex:1;min-width:0}
 button,.btn{font:inherit;font-weight:600;cursor:pointer;border:1px solid var(--pista);background:#fff;color:var(--pista);border-radius:8px;padding:10px 14px;text-decoration:none;display:inline-block}
 button.principal{background:var(--pista);color:#fff}
+button.peligro{border-color:#b3261e;color:#b3261e}
+.torneo{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-top:1px solid var(--borde)}
+.torneo>div:first-child{min-width:0;overflow-wrap:anywhere}
 button:disabled{opacity:.5;cursor:default}
 button:focus-visible,a:focus-visible{outline:3px solid #f29f05;outline-offset:2px}
 .ancho{width:100%;margin-top:16px}
@@ -179,8 +182,71 @@ let relojToast;
 function toast(msg){ const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(relojToast); relojToast = setTimeout(() => t.style.display = 'none', 3500); }
 
 /* ---------- Pantalla de creación ---------- */
-function pantallaInicio(){
+const listaMios = () => {
   const mios = leer('americano:mios') || [];
+  return mios.length ? `<div class="panel"><h2>Torneos abiertos en este dispositivo</h2><div class="botones">${mios.map(m => `<a class="btn" href="${esc(m.url)}">${esc(m.nombre)}</a>`).join('')}</div></div>` : '';
+};
+let contrasena = '';
+
+function olvidarTorneo(id){
+  escribir('americano:mios', (leer('americano:mios') || []).filter(m => !m.url.startsWith('?t=' + id)));
+  try { localStorage.removeItem('americano:clave:' + id); } catch {}
+}
+
+async function cargarLista(){
+  const caja = $('#todos'); if (!caja) return;
+  try {
+    const {torneos} = await pedir(API, {accion:'lista', contrasena});
+    if (!caja.isConnected) return;
+    caja.innerHTML = torneos.length ? torneos.map(t => `<div class="torneo"><div><strong>${esc(t.nombre)}</strong>
+      <p class="nota">${t.creado ? new Date(t.creado).toLocaleDateString('es-ES') + ' · ' : ''}${t.jugadores} jugadores${t.cerrado ? ' · Cerrado' : ''}</p></div>
+      <div class="botones"><a class="btn" href="?t=${esc(t.id)}">Abrir</a><button type="button" class="peligro" data-borrar="${esc(t.id)}" data-nombre="${esc(t.nombre)}">Eliminar</button></div></div>`).join('')
+      : '<p class="nota">No hay torneos guardados.</p>';
+    caja.querySelectorAll('[data-borrar]').forEach(b => b.onclick = async () => {
+      if (!confirm(`¿Eliminar el torneo «${b.dataset.nombre}»? No se podrá recuperar.`)) return;
+      b.disabled = true;
+      try {
+        await pedir(API, {accion:'eliminar', t: b.dataset.borrar, contrasena});
+        olvidarTorneo(b.dataset.borrar); toast('Torneo eliminado'); pantallaInicio();
+      } catch (e) { b.disabled = false; toast('No eliminado: ' + e.message); }
+    });
+  } catch (e) {
+    caja.innerHTML = `<p class="error">${esc(e.message)}</p><button type="button" id="otra">Reintentar</button>`;
+    $('#otra').onclick = cargarLista;
+  }
+}
+
+function pantallaAcceso(mensaje = ''){
+  app.innerHTML = `
+  <form class="panel" id="acceso">
+    <h2>Crear torneos</h2>
+    <label for="contrasena">Contraseña del organizador</label>
+    <input id="contrasena" type="password" autocomplete="current-password" required>
+    <p class="nota">Si eres jugador, entra con el enlace del torneo que te ha enviado el organizador.</p>
+    <button class="principal ancho" id="entrar">Entrar</button>
+    <p class="error" id="error" role="alert">${esc(mensaje)}</p>
+  </form>${listaMios()}`;
+  $('#acceso').addEventListener('submit', ev => { ev.preventDefault(); comprobarAcceso($('#contrasena').value); });
+}
+
+async function comprobarAcceso(valor){
+  const boton = $('#entrar'); if (boton) { boton.disabled = true; boton.textContent = 'Comprobando…'; }
+  try {
+    await pedir(API, {accion:'acceso', contrasena: valor});
+    contrasena = valor; escribir('americano:contrasena', valor); pantallaInicio();
+  } catch (e) {
+    if (e.estado === 401) escribir('americano:contrasena', null);
+    pantallaAcceso(e.message);
+  }
+}
+
+function entrada(){
+  const guardada = leer('americano:contrasena');
+  pantallaAcceso();
+  if (guardada) comprobarAcceso(guardada);
+}
+
+function pantallaInicio(){
   const opciones = (a, b, sel) => Array.from({length:b-a+1}, (_,i) => `<option ${a+i === sel ? 'selected' : ''}>${a+i}</option>`).join('');
   app.innerHTML = `
   <form class="panel" id="form">
@@ -197,7 +263,11 @@ function pantallaInicio(){
     <button class="principal ancho" id="crear">Generar jornadas</button>
     <p class="error" id="error" role="alert"></p>
   </form>
-  ${mios.length ? `<div class="panel"><h2>Torneos abiertos en este dispositivo</h2><div class="botones">${mios.map(m => `<a class="btn" href="${esc(m.url)}">${esc(m.nombre)}</a>`).join('')}</div></div>` : ''}`;
+  ${listaMios()}
+  <div class="panel"><h2>Todos los torneos guardados</h2><div id="todos"><p class="nota">Cargando…</p></div></div>
+  <p><button type="button" id="olvidar">Olvidar contraseña en este dispositivo</button></p>`;
+  cargarLista();
+  $('#olvidar').onclick = () => { contrasena = ''; escribir('americano:contrasena', null); pantallaAcceso(); };
   const nombres = () => $('#jugadores').value.split('\n').map(s => s.trim()).filter(Boolean);
   const resumen = () => {
     const n = nombres().length, pistas = +$('#pistas').value, num = +$('#num').value;
@@ -225,17 +295,13 @@ function pantallaInicio(){
     const nombre = $('#nombre').value.trim() || 'Americano';
     const jornadas = generarCalendario(jugadores.length, +$('#pistas').value, +$('#num').value);
     try {
-      const d = await pedir(API, {accion:'crear', nombre, jugadores, jornadas});
+      const d = await pedir(API, {accion:'crear', nombre, jugadores, jornadas, contrasena});
       escribir('americano:clave:' + d.torneo.id, d.clave);
       location.href = `?t=${d.torneo.id}#admin=${d.clave}`;
     } catch (e) {
+      if (e.estado === 401) { escribir('americano:contrasena', null); return pantallaAcceso(e.message); }
       boton.disabled = false; boton.textContent = 'Generar jornadas';
-      err.innerHTML = `${esc(e.message)}.<br><button type="button" id="probar">Usar solo en este dispositivo (sin compartir)</button>`;
-      $('#probar').onclick = () => {
-        const t = {id:'local', version:1, nombre, jugadores, jornadas, cerrado:false};
-        if (!escribir('americano:local', t)) return toast('Este navegador no permite guardar datos');
-        location.href = '?local=1';
-      };
+      err.textContent = e.message;
     }
   });
 }
@@ -291,7 +357,8 @@ function pintar(){
       html += `<div class="panel"><h2>Organizador</h2><div class="botones">
         ${local ? '' : '<button id="copiarAdmin">Copiar mi enlace de organizador</button>'}
         <button id="cerrar">${t.cerrado ? 'Reabrir torneo' : 'Cerrar torneo'}</button><a class="btn" href="${location.pathname}">Nuevo torneo</a></div>
-        <p class="nota">${local ? '' : 'Guarda tu enlace de organizador y no lo compartas. '}Al cerrar el torneo nadie puede modificar resultados.</p></div>
+        <p class="nota">${local ? '' : 'Guarda tu enlace de organizador y no lo compartas. '}Al cerrar el torneo nadie puede modificar resultados.</p>
+        <button id="eliminar" class="peligro ancho" ${guardando ? 'disabled' : ''}>Eliminar torneo</button></div>
         <form class="panel" id="formNombres"><h2>Corregir nombres o sustituir jugadores</h2>
         <textarea id="nuevos" aria-label="Nombres, uno por línea">${esc(t.jugadores.join('\n'))}</textarea>
         <p class="nota">Mantén el orden y el número de líneas: cada línea es el mismo puesto en el calendario.</p>
@@ -326,8 +393,24 @@ async function enviar(cuerpo, ok){
   try { await accion(cuerpo); bien = true; toast(ok); }
   catch (e) { toast('No guardado: ' + e.message); await refrescar(true); }
   guardando = false;
+  if (!torneo) return;
   if (bien) editando = false;
   pintar();
+}
+
+async function eliminar(){
+  if (guardando || !confirm(`¿Eliminar el torneo «${torneo.nombre}»? Se borrarán sus jornadas y resultados. No se podrá recuperar.`)) return;
+  guardando = true; pintar();
+  try {
+    if (local) { localStorage.removeItem('americano:local'); escribir('americano:mios', (leer('americano:mios') || []).filter(m => m.url !== '?local=1')); }
+    else { await pedir(API, {accion:'eliminar', t: torneo.id, clave}); olvidarTorneo(torneo.id); }
+    location.href = location.pathname;
+  } catch (e) { guardando = false; toast('No eliminado: ' + e.message); pintar(); }
+}
+
+function noEncontrado(){
+  olvidarTorneo(torneo.id); torneo = null;
+  app.innerHTML = `<div class="panel"><p class="error">Torneo no encontrado. Puede que el organizador lo haya eliminado.</p><a class="btn" href="${location.pathname}">Ir al inicio</a></div>`;
 }
 
 async function copiar(texto){
@@ -348,6 +431,7 @@ app.addEventListener('click', ev => {
   }
   else if (b.id === 'copiar') copiar(enlaceJugadores());
   else if (b.id === 'copiarAdmin') copiar(enlaceJugadores() + '#admin=' + clave);
+  else if (b.id === 'eliminar') eliminar();
   else if (b.id === 'cerrar') enviar({accion:'cerrar', cerrado: !torneo.cerrado}, torneo.cerrado ? 'Torneo reabierto' : 'Torneo cerrado');
 });
 app.addEventListener('input', ev => { if (ev.target.id === 'nuevos') editando = true; });
@@ -367,22 +451,23 @@ async function refrescar(forzar){
   try {
     const d = await pedir(`${API}?t=${torneo.id}&v=${torneo.version}`);
     if (d.torneo && d.torneo.version > torneo.version) { torneo = d.torneo; if (!editando && !guardando) pintar(); }
-  } catch { /* se reintenta en la siguiente vuelta */ }
+  } catch (e) { if (e.estado === 404 && torneo) noEncontrado(); /* otros errores: se reintenta luego */ }
 }
 
 async function cargar(){
   const id = params.get('t');
   if (local) {
     torneo = leer('americano:local');
-    if (!torneo) return pantallaInicio();
+    if (!torneo) return entrada();
   } else if (!id) {
-    return pantallaInicio();
+    return entrada();
   } else {
     const m = location.hash.match(/^#admin=([a-f0-9]{24})$/);
     clave = m ? m[1] : leer('americano:clave:' + id);
     if (m) escribir('americano:clave:' + id, clave);
     try { torneo = (await pedir(`${API}?t=${encodeURIComponent(id)}`)).torneo; }
     catch (e) {
+      if (e.estado === 404) olvidarTorneo(id);
       app.innerHTML = `<div class="panel"><p class="error">${esc(e.message)}</p><div class="botones"><button class="principal" onclick="location.reload()">Reintentar</button><a class="btn" href="${location.pathname}">Ir al inicio</a></div></div>`;
       return;
     }
