@@ -26,6 +26,8 @@ button.principal{background:var(--pista);color:#fff}
 button.peligro{border-color:#b3261e;color:#b3261e}
 .torneo{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-top:1px solid var(--borde)}
 .torneo>div:first-child{min-width:0;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+input[type=file]{padding:8px}
 button:disabled{opacity:.5;cursor:default}
 button:focus-visible,a:focus-visible{outline:3px solid #f29f05;outline-offset:2px}
 .ancho{width:100%;margin-top:16px}
@@ -182,6 +184,68 @@ async function pedir(url, cuerpo){
 let relojToast;
 function toast(msg){ const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(relojToast); relojToast = setTimeout(() => t.style.display = 'none', 3500); }
 
+/* ---------- Calendario desde fichero ---------- */
+const sinTildes = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+async function leerTexto(fichero){
+  const bytes = new Uint8Array(await fichero.arrayBuffer());
+  try { return new TextDecoder('utf-8', {fatal:true}).decode(bytes); }
+  catch { return new TextDecoder('windows-1252').decode(bytes); }   // CSV guardado por Excel
+}
+
+// Formato: ronda;pista;jugador;companero;rival_1;rival_2 (jugador y compañero contra los dos rivales)
+function parsearCalendario(texto){
+  const lineas = texto.split(/\r?\n/).filter(l => l.trim() !== '');
+  if (lineas.length < 2) throw new Error('El fichero está vacío o solo tiene la cabecera.');
+  const sep = [';', ',', '\t'].find(s => lineas[0].includes(s));
+  if (!sep) throw new Error('No reconozco el separador. Usa punto y coma (;) entre columnas.');
+  const cab = lineas[0].split(sep).map(sinTildes), col = {};
+  for (const k of ['ronda','pista','jugador','companero','rival1','rival2']) {
+    col[k] = cab.indexOf(k);
+    if (col[k] < 0) throw new Error('Falta la columna «' + k.replace(/(\d)/, '_$1') + '» en la cabecera. Debe ser: ronda;pista;jugador;companero;rival_1;rival_2');
+  }
+  const rondas = new Map();
+  const jugadores = [], indice = new Map();
+  const id = n => { if (!indice.has(n)) { indice.set(n, jugadores.length); jugadores.push(n); } return indice.get(n); };
+  const filas = lineas.slice(1).map((l, i) => {
+    const c = l.split(sep).map(x => x.replace(/\s+/g, ' ').trim());
+    const ronda = Number(c[col.ronda]), pista = Number(c[col.pista]);
+    const err = m => new Error(`Línea ${i + 2}: ${m}`);
+    if (!Number.isInteger(ronda) || ronda < 1 || c[col.ronda] === '') throw err('la ronda debe ser un número entero a partir de 1.');
+    if (!Number.isInteger(pista) || pista < 1 || c[col.pista] === '') throw err('la pista debe ser un número entero a partir de 1.');
+    const nombres = [c[col.jugador], c[col.companero], c[col.rival1], c[col.rival2]];
+    if (nombres.some(n => !n)) throw err('faltan nombres de jugadores.');
+    if (nombres.some(n => [...n].length > 30)) throw err('hay un nombre de más de 30 caracteres.');
+    if (new Set(nombres).size !== 4) throw err('un jugador aparece dos veces en el mismo partido.');
+    return {ronda, pista, nombres};
+  }).sort((a, b) => a.ronda - b.ronda || a.pista - b.pista);   // los nombres se numeran en orden de aparición
+  for (const f of filas) {
+    if (!rondas.has(f.ronda)) rondas.set(f.ronda, {usados: new Set(), pistas: new Set(), partidos: []});
+    const r = rondas.get(f.ronda);
+    if (r.pistas.has(f.pista)) throw new Error(`Ronda ${f.ronda}: la pista ${f.pista} aparece dos veces.`);
+    r.pistas.add(f.pista);
+    const j = f.nombres.map(id);
+    for (const i of j) {
+      if (r.usados.has(i)) throw new Error(`Ronda ${f.ronda}: «${jugadores[i]}» juega en dos pistas a la vez.`);
+      r.usados.add(i);
+    }
+    r.partidos.push({j, r:null});
+  }
+  const numeros = [...rondas.keys()];
+  if (numeros.length > 50) throw new Error('Hay más de 50 rondas.');
+  numeros.forEach((n, i) => { if (n !== i + 1) throw new Error(`Faltan rondas: después de la ${i} viene la ${n}.`); });
+  if (jugadores.length < 4 || jugadores.length > 36) throw new Error(`El fichero tiene ${jugadores.length} jugadores; deben ser entre 4 y 36.`);
+  let maxPistas = 0;
+  const jornadas = numeros.map(n => {
+    const r = rondas.get(n);
+    if (r.partidos.length > 9) throw new Error(`Ronda ${n}: hay más de 9 pistas.`);
+    maxPistas = Math.max(maxPistas, r.partidos.length);
+    const descansan = jugadores.map((_, i) => i).filter(i => !r.usados.has(i));
+    return {partidos: r.partidos, descansan};
+  });
+  return {jugadores, jornadas, maxPistas};
+}
+
 /* ---------- Pantalla de creación ---------- */
 const listaMios = () => {
   const mios = leer('americano:mios') || [];
@@ -254,6 +318,10 @@ function pantallaInicio(){
     <h2>Nuevo torneo</h2>
     <label for="nombre">Nombre del torneo</label>
     <input id="nombre" maxlength="60" placeholder="Americano del sábado">
+    <label for="fichero">Cargar enfrentamientos desde un fichero (opcional)</label>
+    <input id="fichero" type="file" accept=".csv,.txt,text/csv,text/plain">
+    <p class="nota">Columnas: ronda;pista;jugador;companero;rival_1;rival_2. Los jugadores y partidos salen del fichero. Sin fichero, las jornadas se generan automáticamente.</p>
+    <button type="button" id="quitar" hidden>Quitar fichero y volver a generarlas</button>
     <label for="jugadores">Jugadores (uno por línea, de 4 a 36)</label>
     <textarea id="jugadores" placeholder="Ana&#10;Luis&#10;Marta&#10;Pablo" spellcheck="false"></textarea>
     <div class="fila">
@@ -263,7 +331,7 @@ function pantallaInicio(){
     <p class="nota" id="resumen" aria-live="polite"></p>
     <div class="fila">${[['v','Puntos victoria'],['e','Puntos empate'],['d','Puntos derrota']].map(([k,n]) =>
       `<div><label for="pts_${k}">${n}</label><input id="pts_${k}" type="number" inputmode="numeric" min="0" max="99" step="1" value="${PUNTOS[k]}" required></div>`).join('')}</div>
-    <button class="principal ancho" id="crear">Generar jornadas</button>
+    <button class="principal ancho" id="crear">Crear torneo</button>
     <p class="error" id="error" role="alert"></p>
   </form>
   ${listaMios()}
@@ -272,7 +340,36 @@ function pantallaInicio(){
   cargarLista();
   $('#olvidar').onclick = () => { contrasena = ''; escribir('americano:contrasena', null); pantallaAcceso(); };
   const nombres = () => $('#jugadores').value.split('\n').map(s => s.trim()).filter(Boolean);
+  let calendario = null;
+  const poner = (sel, v) => {
+    if (![...sel.options].some(o => +o.value === v)) sel.add(new Option(v, v));
+    sel.value = v;
+  };
+  const quitarFichero = () => {
+    calendario = null;
+    $('#fichero').value = ''; $('#quitar').hidden = true;
+    $('#jugadores').readOnly = false; $('#pistas').disabled = false; $('#num').disabled = false;
+  };
+  $('#quitar').onclick = () => { quitarFichero(); $('#jugadores').value = ''; $('#error').textContent = ''; resumen(); };
+  $('#fichero').addEventListener('change', async () => {
+    const f = $('#fichero').files[0], err = $('#error');
+    err.textContent = '';
+    if (!f) return quitarFichero();
+    try {
+      if (f.size > 200000) throw new Error('El fichero es demasiado grande.');
+      calendario = parsearCalendario(await leerTexto(f));
+    } catch (e) { quitarFichero(); err.textContent = e.message; return resumen(); }
+    $('#jugadores').value = calendario.jugadores.join('\n'); $('#jugadores').readOnly = true;
+    poner($('#pistas'), calendario.maxPistas); poner($('#num'), calendario.jornadas.length);
+    $('#pistas').disabled = true; $('#num').disabled = true; $('#quitar').hidden = false;
+    resumen();
+  });
   const resumen = () => {
+    if (calendario) {
+      const nPartidos = calendario.jornadas.reduce((s, j) => s + j.partidos.length, 0);
+      $('#resumen').textContent = `Del fichero: ${calendario.jugadores.length} jugadores, ${calendario.jornadas.length} jornadas, hasta ${calendario.maxPistas} pistas y ${nPartidos} partidos. Podrás cambiar los nombres después, en la pestaña Organizar.`;
+      return;
+    }
     const n = nombres().length, pistas = +$('#pistas').value, num = +$('#num').value;
     let txt = `${n} jugador${n === 1 ? '' : 'es'}.`;
     if (n >= 4 && n <= 36) {
@@ -287,7 +384,7 @@ function pantallaInicio(){
   $('#form').addEventListener('input', resumen); resumen();
   $('#form').addEventListener('submit', async ev => {
     ev.preventDefault();
-    const jugadores = nombres(), err = $('#error');
+    const jugadores = calendario ? calendario.jugadores : nombres(), err = $('#error');
     err.textContent = '';
     if (jugadores.length < 4 || jugadores.length > 36) return err.textContent = 'Introduce entre 4 y 36 jugadores.';
     if (jugadores.some(n => [...n].length > 30)) return err.textContent = 'Cada nombre puede tener como máximo 30 caracteres.';
@@ -299,17 +396,17 @@ function pantallaInicio(){
       if (txt === '' || !Number.isInteger(x) || x < 0 || x > 99) return err.textContent = 'Los puntos deben ser números enteros entre 0 y 99.';
       puntos[k] = x;
     }
-    const boton = $('#crear'); boton.disabled = true; boton.textContent = 'Generando…';
+    const boton = $('#crear'); boton.disabled = true; boton.textContent = 'Creando…';
     await new Promise(r => setTimeout(r, 50));
     const nombre = $('#nombre').value.trim() || 'Americano';
-    const jornadas = generarCalendario(jugadores.length, +$('#pistas').value, +$('#num').value);
+    const jornadas = calendario ? calendario.jornadas : generarCalendario(jugadores.length, +$('#pistas').value, +$('#num').value);
     try {
       const d = await pedir(API, {accion:'crear', nombre, jugadores, jornadas, puntos, contrasena});
       escribir('americano:clave:' + d.torneo.id, d.clave);
       location.href = `?t=${d.torneo.id}#admin=${d.clave}`;
     } catch (e) {
       if (e.estado === 401) { escribir('americano:contrasena', null); return pantallaAcceso(e.message); }
-      boton.disabled = false; boton.textContent = 'Generar jornadas';
+      boton.disabled = false; boton.textContent = 'Crear torneo';
       err.textContent = e.message;
     }
   });
